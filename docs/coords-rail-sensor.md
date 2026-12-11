@@ -8,7 +8,7 @@
 ## 무엇을 바꿨나
 - pass_analysis.py: 주행 결과에 `joint_raw_mm`(이음부 틈의 엔코더 원시 위치) 추가.
 - rail_defect.py
-  - `DefectRuleEngine.rail_x_mm(raw)`: 직전 주행의 이음부 위치·배율로 원시값 → 레일 좌표(미끄러짐 보정 포함). 결과가 없을 때는 `RAIL_ENCODER_ZERO_MM`(출발 시 뒷바퀴 레일 위치, 기본 0) + 센서 오프셋 250.
+  - `DefectRuleEngine.rail_x_mm(raw)`: 직전 주행의 이음부 위치·배율로 원시값 → 레일 좌표(미끄러짐 보정 포함). 결과가 없을 때는 `RAIL_ENCODER_ZERO_MM`(출발 시 뒷바퀴 레일 위치. 코드 기본 40, 맥 서버 `.env`는 20 — 11/7 줄자) + 센서 오프셋 250.
   - 구간 번호(`_segment_index`)를 레일 좌표로 매긴다 → rail_risk 가 항상 같은 좌표계.
   - 경보 수준(alert_level)을 주행 분석 결과의 rail_risk 에서 내고, 진행 방향 앞 `RAIL_ALERT_LOOKAHEAD`(기본 2)구간을 미리 본다. 2026-12 이전에는 이 값이 대차 감속·정지 신호(motion)였다. 지금은 대차를 세우지 않고 경보로만 쓴다.
   - `RAIL_JUDGE=v2` 환경 변수를 주면 수정안 판정기(rail_judge_v2.py)를 쓴다. 기본은 논문 검증본(v1).
