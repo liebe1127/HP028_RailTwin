@@ -1,7 +1,8 @@
 # RailTwin FastAPI + Mosquitto + 화면 WebSocket (로컬 Docker)
 # 사용: docker compose up -d --build
-# 접속: https://223.130.128.198:8000/dashboard  ·  wss://223.130.128.198:8000/ws
-# MQTT: mqtt://223.130.128.198:1883
+# 맥북에서는 InfluxDB 까지 켜는 docker-compose.mac.yml 을 함께 쓴다 (docs/mac-local-server.md)
+# 접속: http://localhost:8000/dashboard  ·  ws://localhost:8000/ws
+# MQTT: mqtt://<이 컴퓨터 주소>:1883
 
 services:
   mosquitto:

@@ -1,7 +1,5 @@
 # 가변 계측–레일 이상 구간 디지털 트윈 기반 갠트리 크레인 안전관리 시스템
 
-![하부 주행 레일 이상 구간 디지털 트윈 4단계 개발 로드맵](docs/development-roadmap.jpg)
-
 ## 프로젝트 소개
 
 본 프로젝트는 대형 갠트리 크레인이 **하부 주행 레일**을 따라 이동할 때 생기는 간격·충격·기울기·위치 데이터로, 이음부 단차·수직 변형·좌우 높이차를 구분해 웹 대시보드와 Unity WebGL에 표시하는 디지털 트윈입니다. 정상·주의·위험에 따라 평속·감속·정지를 정합니다. RBF는 쓰지 않습니다.
@@ -35,7 +33,7 @@
 
 ### Phase 2: Backend & Real-Time Data Stream (프로토타입 완료, 고도화 예정)
 
-* **센서 업링크:** Wi-Fi MQTT QoS 1 → NCP Mosquitto → FastAPI 구독 → 비동기 Queue. 배치는 주행 중일 때만 온다.
+* **센서 업링크:** Wi-Fi MQTT QoS 1 → Mosquitto → FastAPI 구독 → 비동기 Queue. 배치는 주행 중일 때만 온다.
 * **분석 다운링크:** FastAPI → `/ws` → 웹 대시보드 / Unity WebGL.
 * **시연:** `DEMO_MODE=true`일 때 1m 더미 레일의 20~25cm, 45~70cm, 80~90cm에 세 결함을 넣는다. 화면에는 시뮬레이션이라고 표시한다.
 
@@ -55,13 +53,13 @@
 1. **펌웨어:** `firmware/esp32_s3_rail_node/`에서 `secrets.h.example`을 `secrets.h`로 복사하고 와이파이와 MQTT 비밀번호를 넣는다. `secrets.h`는 커밋하지 않는다. 보드 ESP32S3 Dev Module, USB CDC로 업로드한다.
 2. **환경 설정:** `.env.example`을 `.env`로 복사합니다. 실물 입력은 `DEMO_MODE=false`, 시연은 `DEMO_MODE=true`입니다.
 3. **백엔드 가동:** `uvicorn main:app --host 0.0.0.0 --port 8000`
-4. **센서/화면 접속:** ESP32는 `mqtt://223.130.128.198:1883`, 웹 대시보드는 `https://223.130.128.198:8000/dashboard` (`/ws`로 Unity·표가 같은 데이터를 받습니다).
+4. **센서/화면 접속:** 서버는 맥북에서 켠다 ([`docs/mac-local-server.md`](docs/mac-local-server.md)). ESP32는 `mqtt://<맥북 주소>:1883`, 웹 대시보드는 `http://localhost:8000/dashboard` (`/ws`로 Unity·표가 같은 데이터를 받습니다).
 5. **Unity WebGL (선택):** Mac 온보딩은 [`docs/mac-m5-unity-onboarding.md`](docs/mac-m5-unity-onboarding.md)입니다. 빌드는 `unity/RailTwinRails/README.md`대로 한 뒤 `scripts/sync_unity_webgl.sh`로 `frontend/unity/Build`에 복사합니다. 빌드 전에는 대시보드가 브라우저 레일 뷰를 씁니다.
 
 ## 문서
 
 * **판정 엔진 v2·AI 크기 추정 (기본 꺼짐):** [`docs/ai-judge.md`](docs/ai-judge.md), 좌표계 [`docs/coords-rail-sensor.md`](docs/coords-rail-sensor.md)
-* **빌드·배포 대기 목록:** [`docs/빌드_대기_목록.md`](docs/빌드_대기_목록.md)
+* **맥북에서 서버 실행:** [`docs/mac-local-server.md`](docs/mac-local-server.md)
 * **ESP32 MQTT 계약:** [`docs/esp32-mqtt-contract.md`](docs/esp32-mqtt-contract.md)
 * **센서 하드웨어 변경 이력:** [`docs/hardware-configuration-history.md`](docs/hardware-configuration-history.md)
 * **실험 절차:** [`docs/실험_체크리스트_2mm단차.md`](docs/실험_체크리스트_2mm단차.md)

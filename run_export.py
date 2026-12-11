@@ -329,7 +329,7 @@ def render_runs_page(runs: list[dict], message: str | None = None) -> str:
   <main>
     <h1>주행 CSV</h1>
     <p class="lead">보드를 켜고 끄기까지가 파일 하나입니다. 간격, 위치, 가속도, 자이로, 칩 온도, 판정값이 한 표에 들어 있습니다. 시간 열은 마이크로초까지이고, 왼쪽과 오른쪽은 같은 uptime_us 줄입니다. 최근 90일입니다.</p>
-    <p class="nav"><a href="/dashboard">실시간 화면</a><a href="/grafana/" target="_blank" rel="noopener noreferrer">그래프</a></p>
+    <p class="nav"><a href="/dashboard">실시간 화면</a></p>
     {body}
   </main>
 </body>

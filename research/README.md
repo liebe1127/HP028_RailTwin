@@ -1,7 +1,7 @@
 # research — 가상 모형, 가상 시운전, AI 연구 코드
 
 > 이 폴더는 배용진 fork(`dydwls315-ops/HP028_RailTwin`)의 `virtual_validation/`(커밋 `de7c9f6`, 2026-11-07)를 그대로 옮긴 것이다. 폴더 이름만 `research/`로 바꿨다. 아래 본문의 `virtual_validation/`은 `research/`로 읽는다.
-> 서버(`main.py`)는 이 폴더를 불러오지 않는다. 이 폴더만 바뀐 push 는 NCP 배포를 일으키지 않고(`.github/workflows/deploy-ncp.yml`의 `paths-ignore`), Docker 이미지에도 들어가지 않는다(`.dockerignore`).
+> 서버(`main.py`)는 이 폴더를 불러오지 않는다. Docker 이미지에도 들어가지 않는다(`.dockerignore`).
 > 패키지는 서버와 따로 설치한다: `pip install -r research/requirements.txt` (torch 는 학습에만 필요).
 
 ---

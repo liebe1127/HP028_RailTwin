@@ -21,7 +21,6 @@ docs/*.pptx
 .idea
 .vscode
 *.md
-!docs/ncp-docker-deploy.md
 
 # 테스트·캐시
 .pytest_cache
