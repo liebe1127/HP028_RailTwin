@@ -43,3 +43,5 @@ unity-webgl-build.log
 # For KiCAD & FreeCAD
 *.zip
 *.FCBak
+# 맥북 로컬 서버의 기준선 파일 (docker-compose.mac.yml)
+/local-data/
