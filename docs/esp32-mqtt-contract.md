@@ -4,9 +4,9 @@
 
 ## 연결
 
-- 센서 업링크: 운영 `mqtt://223.130.128.198:1883` (로컬 `mqtt://host:1883`)
-- 화면 다운링크: 운영 `wss://223.130.128.198:8000/ws` (로컬 `ws://host/ws`)
-- 웹 대시보드: 운영 `https://223.130.128.198:8000/dashboard`
+- 센서 업링크: `mqtt://<맥북 주소>:1883` (`docs/mac-local-server.md`)
+- 화면 다운링크: `ws://localhost:8000/ws`
+- 웹 대시보드: `http://localhost:8000/dashboard`
 - 인증: 장치별 MQTT username/password. username은 `device_id`와 같다.
 - 전송 품질: 텔레메트리와 상태 모두 QoS 1
 - 계약 버전: `schema_version=1`

@@ -25,9 +25,8 @@ v1 은 9/28 모양(가운데 파이프 전체 단차)에만 맞춘 판정기라 
 
 ## 0. 실험 전 (서버 · 펌웨어)
 
-- [ ] PR 합치기 전 맥에서 `pytest -q`, 실측 재생 18/18, 더미 모드 화면 확인 (`docs/빌드_대기_목록.md` 0단계)
-- [ ] PR 합치기 → 자동 배포 → 서버 `.env`: `RAIL_LENGTH_CM=180`, `RAIL_SEGMENT_COUNT=36`, `RAIL_ENCODER_ZERO_MM=40`, `RAIL_JUDGE=v2`, `RAIL_AI=0` → 재시작
-- [ ] `https://223.130.128.198:8000/` 헬스체크 `judge` 가 v2 · ai false · 180 cm · 36구간
+- [ ] 맥북에서 `git pull` 뒤 서버 켜기 (`docs/mac-local-server.md`). `.env`: `RAIL_LENGTH_CM=180`, `RAIL_SEGMENT_COUNT=36`, `RAIL_ENCODER_ZERO_MM=20`(11/7 줄자 실측), `RAIL_JUDGE=v2`, `RAIL_AI=0`
+- [ ] `http://localhost:8000/` 헬스체크 `judge` 가 v2 · ai false · 180 cm · 36구간
 - [ ] 이력 저장이 켜져 있는지: `curl http://localhost:8000/api/history` 의 `file` 이 비어 있지 않다 (맥용 설정으로 켜면 자동)
 - [ ] 펌웨어 0.6.8 업로드 (PM 결정 11/7). 컴파일·동기화가 이상하면 0.6.7로 되돌리고 진행한다. 어느 쪽이든 오늘 기준선을 새로 등록한다
 - [ ] 업로드한 펌웨어 버전을 적어 둔다: ______
@@ -96,4 +95,4 @@ python scripts/experiment_report.py "2026-11-07_실험" --baseline 3
 - [ ] (펌웨어 0.6.8이면) 좌·우 엔코더 차가 9/28(약 21~22 %)보다 줄었는지
 - [ ] 출발 시 센서 위치 역산값과 줄자값 비교 → 서버 `RAIL_ENCODER_ZERO_MM` = 센서 위치 − 250
 
-오늘 정상 9회는 AI 재적응(`docs/빌드_대기_목록.md` 4단계)의 첫 데이터로 보관한다.
+오늘 정상 9회는 AI 재적응(`research/README.md`의 "재적응", 합격 기준은 `docs/ai-judge.md`)의 첫 데이터로 보관한다.

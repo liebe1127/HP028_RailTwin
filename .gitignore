@@ -20,7 +20,7 @@ build/
 # 정상 레일 기준선 (주행 등록 결과, 재생성 가능)
 rail_baseline.json
 
-# NCP 서버 로컬 SSL (호스트 전용 — 깃에 올리지 않음)
+# 로컬 SSL 인증서 (호스트 전용 — 깃에 올리지 않음)
 /cert.pem
 /key.pem
 /deploy/mosquitto/certs/*.pem

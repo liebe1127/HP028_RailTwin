@@ -1,4 +1,4 @@
-# RailTwin FastAPI — Naver Cloud / demo 시연용
+# RailTwin FastAPI 서버 이미지 (docker-compose.yml)
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
