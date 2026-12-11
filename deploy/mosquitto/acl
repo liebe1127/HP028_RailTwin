@@ -10,3 +10,4 @@ user railtwin-backend
 topic read rail/v1/nodes/+/telemetry
 topic read rail/v1/nodes/+/status
 topic read $SYS/broker/#
+topic readwrite rail/v1/alerts

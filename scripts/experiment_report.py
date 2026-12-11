@@ -137,7 +137,7 @@ def report(root: Path, n_baseline: int) -> str:
     results = {}
     for name, env in MODES:
         proc = subprocess.run([sys.executable, __file__, str(root), "--baseline", str(n_baseline), "--child"],
-                              env={**os.environ, **env, "RAIL_BASELINE_FILE": os.devnull},
+                              env={**os.environ, **env, "RAIL_BASELINE_FILE": os.devnull, "RAIL_HISTORY_FILE": ""},
                               capture_output=True, text=True, cwd=ROOT)
         if proc.returncode != 0:
             lines += [f"## {name}: 재생 실패", "```", proc.stderr[-2000:], "```", ""]
@@ -167,7 +167,7 @@ def report(root: Path, n_baseline: int) -> str:
     for name, res in results.items():
         j = res["judge"]
         lines += [f"## {name}", "",
-                  f"판정 설정: version={j['version']}, ai={j['ai']}({j['ai_models']}개), motion_from_pass={j['motion_from_pass']} · 기준선 {res['baseline_count']}회", ""]
+                  f"판정 설정: version={j['version']}, ai={j['ai']}({j['ai_models']}개), alert_from_pass={j['alert_from_pass']} · 기준선 {res['baseline_count']}회", ""]
         for g, data in res["groups"].items():
             lines += [f"### {g}", "", "| 회차 | 종류 | 단계 | 크기 mm | 구간 mm | 쪽 | AI 크기 (±) | 표시 |", "|---|---|---|---|---|---|---|---|"]
             for i, r in enumerate(data["rows"], 1):

@@ -67,6 +67,8 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml up -d --build
 - [ ] `http://localhost:8000/dashboard` 가 열린다
 - [ ] 대차 BOOT 주행 중 대시보드에 값이 들어온다
 - [ ] 주행 뒤 `http://localhost:8000/runs` 에 그 주행의 CSV가 보인다
+- [ ] 주행 뒤 `http://localhost:8000/api/history` 에 그 주행의 판정이 한 줄 늘었다
+- [ ] `http://localhost:8000/api/alert` 가 열린다 (결함이 없으면 `level` 은 `ok`)
 
 값이 안 들어오면 `docker compose -f docker-compose.yml -f docker-compose.mac.yml logs mosquitto` 에서 대차가 접속했는지 먼저 본다. 접속 기록이 없으면 주소나 와이파이 문제이고, 비밀번호 오류가 찍히면 `.env`와 `secrets.h`가 다른 것이다.
 
@@ -76,7 +78,7 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml up -d --build
 docker compose -f docker-compose.yml -f docker-compose.mac.yml down
 ```
 
-주행 기록은 Docker 볼륨에, 기준선은 저장소의 `local-data/` 폴더에 남는다. `down -v`는 주행 기록까지 지우므로 쓰지 않는다.
+주행 기록은 Docker 볼륨에, 기준선과 주행별 판정 이력(`rail_history.jsonl`)은 저장소의 `local-data/` 폴더에 남는다. `down -v`는 주행 기록까지 지우므로 쓰지 않는다.
 
 ## NCP 때와 다른 점
 
