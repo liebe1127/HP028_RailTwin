@@ -1,14 +1,14 @@
 """
 main.py
-갠트리 크레인 레일 이상 구간 FastAPI 서버
-주행 중 간격·기울기·위치 수집 → 규칙 판정 → 웹 대시보드·Unity WebGL
+크레인 주행 레일 검측차 FastAPI 서버
+검측차가 주행하며 잰 간격·기울기·위치 수집 → 규칙 판정 → 경보 신호 · 웹 대시보드 · Unity WebGL
 
 아키텍처:
   [ESP32-C3] --MQTT QoS 1--> [Mosquitto] --> [MQTT Subscriber] --> [asyncio.Queue]
   [더미 스트리머] -----------------------------------------------------------> [Consumer Task]
                                                                                  --> [InfluxDB]
                                                                                  --> [4분류 규칙 판정]
-                                                                                 --> [left/right rail_risk · defects · motion]
+                                                                                 --> [left/right rail_risk · defects · alert]
                                                                                  --> [WebSocket /ws]
 
 실행:
@@ -30,6 +30,7 @@ import mimetypes
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -49,7 +50,7 @@ from influxdb_client import Point, WritePrecision
 # ─────────────────────────────────────────────
 load_dotenv()
 
-from rail_defect import DefectRuleEngine
+from rail_defect import DefectRuleEngine, read_history, worst_alert
 from replay_csv import CFG, feed as feed_measured_csv, files_for as measured_files_for
 from run_export import (
     ExportTooLarge,
@@ -274,7 +275,10 @@ defect_engine = DefectRuleEngine(
     rail_length_cm=RAIL_LENGTH_CM,
 )
 mqtt_command_client: mqtt.Client | None = None
-last_motion_command: str | None = None
+# 크레인 쪽에 알리는 경보. 대차를 감속·정지시키는 명령은 보내지 않는다 (2026-12 전환).
+MQTT_ALERT_TOPIC: str = os.getenv("MQTT_ALERT_TOPIC", "rail/v1/alerts")
+alert_state: dict = {"level": "ok", "zones": [], "updated_at": None, "source": None}
+last_alert_key: str | None = None
 
 
 def update_rail_risk(
@@ -319,23 +323,53 @@ def publish_position_zero() -> bool:
     return True
 
 
-def publish_motion_command(motion: str) -> None:
-    """주의는 감속, 위험 진입 전은 정지. 토픽 rail/v1/nodes/{id}/command."""
-    global last_motion_command
-    if motion not in {"cruise", "slow", "stop"} or motion == last_motion_command:
-        return
-    last_motion_command = motion
+_ZONE_KEYS = ("defect_type", "stage", "side", "from_mm", "to_mm", "magnitude_mm", "limit_mm")
+
+
+def build_alert(side_payloads: dict[str, dict]) -> dict:
+    """좌·우 페이로드에서 경보를 만든다.
+
+    level: 검측차 앞쪽 레일의 상태 (ok / caution / danger). 좌·우 중 높은 쪽.
+    zones: 주의·위험으로 판정된 레일 구간 목록. 검측차 위치와 상관없이 지금 알고 있는 전부.
+    """
+    level = worst_alert(payload.get("alert_level") for payload in side_payloads.values())
+    zones: list[dict] = []
+    seen: set[str] = set()
+    for payload in side_payloads.values():
+        for defect in payload.get("defects") or []:
+            if not isinstance(defect, dict) or defect.get("stage") not in ("caution", "danger"):
+                continue
+            zone = {key: defect.get(key) for key in _ZONE_KEYS}
+            key = json.dumps(zone, sort_keys=True, ensure_ascii=False)
+            if key not in seen:
+                seen.add(key)
+                zones.append(zone)
+    return {"level": level, "zones": zones}
+
+
+def publish_alert(alert: dict, *, source: str) -> bool:
+    """경보가 바뀌었을 때만 기록하고 MQTT 로 알린다. 토픽 MQTT_ALERT_TOPIC, 마지막 값 유지(retain).
+
+    받는 쪽(크레인 운영 시스템 등)이 스스로 판단한다. 이 서버는 크레인도 대차도 세우지 않는다.
+    """
+    global last_alert_key
+    key = json.dumps(alert, sort_keys=True, ensure_ascii=False)
+    if key == last_alert_key:
+        return False
+    last_alert_key = key
+    alert_state.update(alert)
+    alert_state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    alert_state["source"] = source
     client = mqtt_command_client
     if client is None or not mqtt_state.get("connected"):
-        return
-    payload = json.dumps({"motion": motion}, ensure_ascii=False)
-    for device_id in ("rail-left-01", "rail-right-01"):
-        client.publish(
-            f"{MQTT_TOPIC_PREFIX}/{device_id}/command",
-            payload,
-            qos=1,
-            retain=False,
-        )
+        return True
+    client.publish(
+        MQTT_ALERT_TOPIC,
+        json.dumps(alert_state, ensure_ascii=False),
+        qos=1,
+        retain=True,
+    )
+    return True
 
 
 def split_rail_samples(data: dict) -> tuple[str, dict[str, dict]]:
@@ -397,7 +431,7 @@ def build_side_ws_payload(
         "tilt_deg": evaluation.get("tilt_deg"),
         "defect_type": evaluation.get("defect_type"),
         "stage": evaluation.get("stage"),
-        "motion": evaluation.get("motion"),
+        "alert_level": evaluation.get("alert_level"),
         "magnitude_mm": evaluation.get("magnitude_mm"),
         "limit_mm": evaluation.get("limit_mm"),
         "limit_source": evaluation.get("limit_source"),
@@ -433,7 +467,7 @@ def update_downlink_snapshot(
             latest_ws_payload_by_side[side] = payload
     snapshot = {
         "source": source,
-        "motion": _snapshot_motion(side_payloads),
+        "alert": build_alert(side_payloads),
         "simulation": source == "demo",
         **{
             side: latest_ws_payload_by_side[side]
@@ -444,16 +478,6 @@ def update_downlink_snapshot(
     if not mirror:
         return snapshot
     return apply_right_to_left_mirror(snapshot)
-
-
-def _snapshot_motion(side_payloads: dict[str, dict]) -> str:
-    rank = {"cruise": 0, "slow": 1, "stop": 2}
-    chosen = "cruise"
-    for payload in side_payloads.values():
-        motion = payload.get("motion")
-        if motion in rank and rank[motion] > rank[chosen]:
-            chosen = motion
-    return chosen
 
 
 def apply_right_to_left_mirror(snapshot: dict) -> dict:
@@ -963,9 +987,6 @@ async def influx_consumer(stop_event: asyncio.Event) -> None:
             else:
                 evaluation = {"ready": False}
 
-            if source != "demo" and evaluation.get("ready") and evaluation.get("motion"):
-                publish_motion_command(str(evaluation["motion"]))
-
             for side, sample in samples.items():
                 point = build_influx_point(
                     sample,
@@ -996,9 +1017,10 @@ async def influx_consumer(stop_event: asyncio.Event) -> None:
                     defects=defects,
                 )
 
-            await ws_manager.broadcast(
-                update_downlink_snapshot(source, side_payloads)
-            )
+            snapshot = update_downlink_snapshot(source, side_payloads)
+            if source != "demo" and evaluation.get("ready"):
+                publish_alert(snapshot["alert"], source=source)
+            await ws_manager.broadcast(snapshot)
 
             sensor_queue.task_done()
 
@@ -1216,12 +1238,11 @@ def _engine_evaluation(engine: DefectRuleEngine | None = None) -> dict:
     engine = engine or defect_engine
     result = engine.pass_result or {}
     stage = result.get("stage", "ok")
-    motion = {"ok": "cruise", "caution": "slow", "danger": "stop"}.get(stage, "cruise")
     return {
         "ready": True,
         "defect_type": result.get("defect_type", "normal"),
         "stage": stage,
-        "motion": motion,
+        "alert_level": stage if stage in ("caution", "danger") else "ok",
         "magnitude_mm": result.get("magnitude_mm"),
         "pass_count": result.get("passes_used", engine.pass_count),
         "pass_result": engine.pass_result,
@@ -1271,12 +1292,15 @@ async def broadcast_engine_state(source: str, engine: DefectRuleEngine | None = 
         snapshot["measured"] = True
         snapshot["virtual"] = True
         snapshot["simulation"] = False
+    if engine is defect_engine and source == "measured":
+        # 운영 엔진의 주행이 끝났을 때만 경보를 낸다. 재생 전용 엔진의 결과는 화면에만 보인다.
+        publish_alert(snapshot["alert"], source=source)
     await ws_manager.broadcast(snapshot)
     return snapshot
 
 
 def new_replay_engine() -> DefectRuleEngine:
-    """재생(실측·가상) 전용 엔진. 운영 엔진과 기준선 파일(RAIL_BASELINE_FILE)을 건드리지 않는다."""
+    """재생(실측·가상) 전용 엔진. 운영 엔진과 기준선 파일(RAIL_BASELINE_FILE), 이력 파일을 건드리지 않는다."""
     return DefectRuleEngine(
         segment_count=RAIL_SEGMENT_COUNT,
         rail_length_cm=RAIL_LENGTH_CM,
@@ -1332,27 +1356,26 @@ async def replay_virtual(body: Optional[dict] = None):
     return {"ok": True, "group": group, "baseline_passes": baseline_count, "played": played, "result": last}
 
 
-@app.post("/api/motion_from_pass")
-async def set_motion_from_pass(body: dict):
-    """주행 분석 결과로 감속·정지(앞 구간 미리 보기)를 켜고 끈다. 서버 재시작 없이 바꾸므로 3회 평균 기록이 유지된다.
+@app.get("/api/alert", summary="지금 경보")
+async def get_alert():
+    """크레인 쪽에 알리는 경보의 지금 값. 같은 내용이 바뀔 때마다 MQTT(MQTT_ALERT_TOPIC)로도 나간다.
 
-    실험에서 데이터를 모을 때는 끄고(대차가 결함 앞에서 멈추지 않고 끝까지 달림), 정지 동작을 확인할 때 켠다.
-    재시작하면 RAIL_MOTION_FROM_PASS(비우면 v2 일 때 켬)로 돌아간다.
+    level: 검측차 앞쪽 레일의 상태 (ok / caution / danger)
+    zones: 주의·위험으로 판정된 레일 구간 목록
+    이 서버는 크레인도 대차도 세우지 않는다. 받는 쪽이 판단한다.
     """
-    if "enabled" in body:
-        defect_engine.motion_from_pass = bool(body["enabled"])
-    logger.info("주행 분석 감속·정지: %s", defect_engine.motion_from_pass)
-    return {"motion_from_pass": defect_engine.motion_from_pass}
+    return {**alert_state, "topic": MQTT_ALERT_TOPIC}
 
 
-@app.post("/api/baseline_mode")
-async def set_baseline_mode(body: dict):
-    """정상 레일 주행을 기준선으로 등록하는 모드. 3회 이상 달린 뒤 끈다."""
-    defect_engine.baseline_mode = bool(body.get("enabled", False))
-    return {
-        "baseline_mode": defect_engine.baseline_mode,
-        "baseline_passes": defect_engine.pass_analyzer.baseline_count,
-    }
+@app.get("/api/history", summary="주행별 판정 이력")
+async def get_history(limit: int = 200):
+    """주행 한 번이 끝날 때마다 쌓인 판정 기록을 오래된 것부터 돌려준다 (RAIL_HISTORY_FILE).
+
+    같은 구간의 크기가 회차마다 어떻게 변하는지 보는 재료다. 재생(실측·가상)은 이력에 넣지 않는다.
+    """
+    limit = max(1, min(int(limit), 5000))
+    rows = read_history(defect_engine.history_file, limit=limit)
+    return {"file": defect_engine.history_file, "count": len(rows), "passes": rows}
 
 
 @app.post("/api/finish_pass")
@@ -1402,7 +1425,7 @@ async def replay_measured(body: Optional[dict] = None):
         "baseline_passes": baseline_count,
         "result": last,
         "measured": True,
-        "snapshot_motion": snapshot.get("motion"),
+        "snapshot_alert": (snapshot.get("alert") or {}).get("level"),
     }
 
 

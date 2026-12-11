@@ -146,7 +146,7 @@
     <div>
       <p class="text-xs tracking-[0.2em] uppercase text-slate-500 mb-1">실시간 파이프라인</p>
       <h1 id="page-title" class="text-2xl md:text-3xl font-semibold tracking-tight">ESP32 MQTT → 규칙 판정 → Unity</h1>
-      <p id="page-subtitle" class="text-sm text-slate-400 mt-2">갠트리 크레인이 레일을 지날 때 이상 구간을 표시합니다</p>
+      <p id="page-subtitle" class="text-sm text-slate-400 mt-2">검측차가 레일을 지나며 찾은 이상 구간을 표시합니다</p>
     </div>
     <button id="btn-demo" type="button"
       class="panel px-4 py-3 text-sm font-semibold text-left min-w-[180px] border-teal-800 text-teal-100 hover:border-teal-400">
@@ -283,7 +283,7 @@
 
       <div class="mb-3">
         <div class="flex justify-between text-[11px] text-slate-500 mb-1">
-          <span>크레인 위치</span>
+          <span>검측차 위치</span>
           <span id="val-x" class="mono">—</span>
         </div>
         <div class="crane-track">
@@ -392,16 +392,17 @@
         </div>
       </div>
       <div id="val-class" class="text-sm text-slate-200 mb-1">분류 대기…</div>
-      <div id="val-motion" class="text-[11px] text-slate-400 mb-2">동작 대기…</div>
+      <div id="val-alert" class="text-[11px] text-slate-400 mb-2">경보 대기…</div>
       <div id="defect-list" class="text-[11px] text-slate-400 leading-relaxed min-h-[2.5rem]">이상 구간 대기…</div>
       <div class="mt-4 overflow-x-auto">
-        <div class="text-[10px] text-slate-500 mb-2">대처 지침. 3회 미만은 관찰 중(회색)이고 단계는 아직 내지 않습니다.</div>
+        <div class="text-[10px] text-slate-500 mb-2">대처 지침. 3회 미만은 관찰 중(회색)이고 단계는 아직 내지 않습니다. 이 시스템은 크레인을 세우지 않고 경보만 냅니다. 운전 권고는 경보를 받은 쪽이 판단할 때 참고하는 내용입니다.</div>
+        <div class="text-[10px] text-slate-500 mb-2">좌우 높이차는 모형 대차가 두 레일을 잇고 있어 재는 값입니다. 레일마다 검측차를 한 대씩 두는 실제 구성에서는 두 레일을 잇는 바깥 기준이 따로 필요합니다.</div>
         <table class="w-full text-[10px] text-left text-slate-300 border-collapse">
           <thead>
             <tr class="text-slate-500">
               <th class="py-1 pr-2 font-normal">분류</th>
               <th class="py-1 pr-2 font-normal">단계</th>
-              <th class="py-1 pr-2 font-normal">운전 조치</th>
+              <th class="py-1 pr-2 font-normal">크레인 운전 권고</th>
               <th class="py-1 pr-2 font-normal">정비 조치</th>
               <th class="py-1 font-normal">점검 대상</th>
             </tr>
@@ -444,7 +445,7 @@
         <canvas id="rail-fallback" class="absolute inset-0 w-full h-full"></canvas>
         <div id="unity-status" class="absolute left-2 bottom-2 text-[10px] text-slate-500">레일 뷰</div>
       </div>
-      <p class="text-xs text-slate-400 mb-4">초록 정상 · 노랑 주의(감속) · 빨강 위험(진입 전 정지). PC는 드래그와 휠, 태블릿은 한 손가락 드래그와 두 손가락 확대입니다. 더미 주행은 시뮬레이션입니다.</p>
+      <p class="text-xs text-slate-400 mb-4">초록 정상 · 노랑 주의 · 빨강 위험. PC는 드래그와 휠, 태블릿은 한 손가락 드래그와 두 손가락 확대입니다. 더미 주행은 시뮬레이션입니다.</p>
 
       <div class="mb-3">
         <div class="text-[11px] text-slate-500 mb-1">LEFT rail_risk</div>
@@ -504,7 +505,7 @@
       rebaseline: '기준선 점검',
     };
     const STAGE_LABELS = { ok: '정상', caution: '주의', danger: '위험' };
-    const MOTION_LABELS = { cruise: '평속', slow: '감속 0.1 m/s', stop: '진입 전 정지' };
+    const ALERT_LABELS = { ok: '경보 없음', caution: '주의 경보', danger: '위험 경보' };
     const FALLBACK_RAIL_CM = 100;
     const LIVE_RAIL_CM = 180;
     const WHEEL_START_CM = 58;
@@ -720,7 +721,7 @@
         document.getElementById('page-subtitle').textContent = measuredReplay
           ? '9월 28일 실측 CSV입니다. 더미 주행이 아닙니다'
           : (demoMode
-            ? '시연용 합성 데이터입니다. 갠트리 크레인이 레일을 지날 때의 이상 구간을 표시합니다'
+            ? '시연용 합성 데이터입니다. 검측차가 레일을 지나며 찾은 이상 구간을 표시합니다'
             : '좌·우 ESP32 배치를 받아 레일 이상 구간을 표시합니다');
         document.getElementById('meta-source').textContent = measuredReplay
           ? '실측 재생'
@@ -916,14 +917,14 @@
       const typeName = DEFECT_LABELS[featureSide.defect_type] || '정상';
       const stageName = STAGE_LABELS[featureSide.stage] || '정상';
       document.getElementById('val-class').textContent = `${typeName} · ${stageName}`;
-      const motionName = MOTION_LABELS[data.motion || featureSide.motion] || '평속';
+      const alertName = ALERT_LABELS[(data.alert && data.alert.level) || featureSide.alert_level] || '경보 없음';
       const remain = featureSide.remaining_s;
       const remainText = typeof remain === 'number' && Number.isFinite(remain)
         ? ` · 한계까지 ${remain.toFixed(0)}초` : '';
       const simText = measured
         ? (virtualReplay ? ' · 가상 주행 재생' : ' · 실측 재생')
         : ((source === 'demo' || data.simulation) ? ' · 시뮬레이션' : '');
-      document.getElementById('val-motion').textContent = `${motionName}${remainText}${simText}`;
+      document.getElementById('val-alert').textContent = `${alertName}${remainText}${simText}`;
 
       paintRisk(riskLeftEl, left.rail_risk);
       if (right) paintRisk(riskRightEl, right.rail_risk);
@@ -984,7 +985,7 @@
           tilt_deg: left.tilt_deg,
           defect_type: left.defect_type,
           stage: left.stage,
-          motion: data.motion || left.motion,
+          alert_level: (data.alert && data.alert.level) || left.alert_level,
           dropped_batches: left.dropped_batches,
         },
         right: right

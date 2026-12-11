@@ -1,12 +1,16 @@
 user rail-left-01
 topic write rail/v1/nodes/rail-left-01/telemetry
 topic write rail/v1/nodes/rail-left-01/status
+topic read rail/v1/nodes/rail-left-01/command
 
 user rail-right-01
 topic write rail/v1/nodes/rail-right-01/telemetry
 topic write rail/v1/nodes/rail-right-01/status
+topic read rail/v1/nodes/rail-right-01/command
 
 user railtwin-backend
 topic read rail/v1/nodes/+/telemetry
 topic read rail/v1/nodes/+/status
 topic read $SYS/broker/#
+topic write rail/v1/nodes/+/command
+topic readwrite rail/v1/alerts

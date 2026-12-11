@@ -89,15 +89,35 @@ FastAPI는 `railtwin-backend` 계정으로 구독만 한다. 두 장치는 같�
 
 토픽의 `{device_id}`와 JSON `device_id`가 다르면 FastAPI는 메시지를 버린다.
 
-## 속도 명령
+## 서버가 대차에 보내는 명령
 
-서버는 단계가 바뀌면 `rail/v1/nodes/{device_id}/command`에 QoS 1로 발행한다.
+2026-12부터 서버는 대차를 감속·정지시키는 명령(`{"motion": ...}`)을 보내지 않는다. 위험 구간은 아래 "경보"로만 알린다.
+
+`rail/v1/nodes/{device_id}/command`에는 대시보드의 위치 리셋(`{"action": "zero"}`)만 나간다.
+
+펌웨어(0.6.8-draft)에는 `motion` 명령을 받는 코드가 아직 남아 있다. 서버가 보내지 않으므로 쓰이지 않는다. ESP32는 서버와 상관없이 세로 가속도가 중력 대비 4 m/s²를 넘으면 스스로 멈춘다 (대차 보호용).
+
+## 경보 (서버 → 받는 쪽)
+
+서버는 경보가 바뀔 때마다 `rail/v1/alerts`(환경 변수 `MQTT_ALERT_TOPIC`)에 QoS 1, retain 으로 발행한다. 같은 값은 `GET /api/alert`로도 읽는다.
 
 ```json
-{"motion": "cruise"}
+{
+  "level": "danger",
+  "zones": [
+    {"defect_type": "joint_step", "stage": "danger", "side": "both",
+     "from_mm": 500.0, "to_mm": 1300.0, "magnitude_mm": 1.97, "limit_mm": 1.0}
+  ],
+  "updated_at": "2026-12-11T09:19:29+00:00",
+  "source": "mqtt"
+}
 ```
 
-`motion`은 `cruise`, `slow`, `stop`이다. ESP32는 이 명령을 받기 전에도 세로 가속도가 중력 대비 4 m/s²를 넘으면 스스로 멈춘다.
+- `level`: 검측차 앞쪽 레일의 상태. `ok`, `caution`, `danger`. 진행 방향으로 `RAIL_ALERT_LOOKAHEAD`(기본 2)구간 앞까지 본다
+- `zones`: 주의·위험으로 판정된 레일 구간. 검측차 위치와 상관없이 지금 알고 있는 전부. 위치는 센서 기준 레일 mm
+- 단계는 같은 구간 3회 평균부터 나오므로 경보도 3회째 주행부터 나온다
+- 서버는 크레인도 대차도 세우지 않는다. 받는 쪽(크레인 운영 시스템 등)이 판단한다
+- 더미 주행과 재생(실측·가상)은 경보를 내지 않는다
 
 ## ACK와 유실
 

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import time
@@ -16,17 +17,20 @@ from dataclasses import dataclass, field
 
 from pass_analysis import PassAnalyzer, PassProfile, JOINTS_MM, SENSOR_OFFSET_MM
 
-# 좌표계 통일(2026-11-03): 결함 구간·위험도 배열·감속 신호는 모두 "센서 기준 레일 mm" 로 낸다.
+# 좌표계 통일(2026-11-03): 결함 구간·위험도 배열·경보 수준은 모두 "센서 기준 레일 mm" 로 낸다.
 # 엔코더 원시값(출발점 0, 뒷바퀴 기준)은 직전 주행 분석이 찾은 이음부 위치·배율로 레일 좌표로 바꾼다.
 # 아직 주행 분석 결과가 없을 때만 아래 값(출발 시 뒷바퀴의 레일 위치, mm)을 쓴다. 운용 환경에 맞게 환경 변수로 준다.
 # 기본 40: 9/28 실측 24회에서 이음부로 역산한 출발 시 센서 위치 중앙값 289 mm ≈ 40 + 센서 오프셋 250.
 ENCODER_ZERO_RAIL_MM = float(os.getenv("RAIL_ENCODER_ZERO_MM", "40"))
-# 감속·정지는 주행 분석 결과(rail_risk)에서, 진행 방향으로 이 구간 수만큼 앞을 미리 본다.
-MOTION_LOOKAHEAD_SEGMENTS = int(os.getenv("RAIL_MOTION_LOOKAHEAD", "2"))
+# 경보 수준(alert_level)은 검측차 앞쪽 레일의 상태다. 진행 방향으로 이 구간 수만큼 앞을 미리 본다.
+# 2026-12 전환: 이 값으로 대차를 감속·정지시키지 않는다. 크레인 쪽에 알리는 신호로만 쓴다.
+ALERT_LOOKAHEAD_SEGMENTS = int(os.getenv("RAIL_ALERT_LOOKAHEAD", "2"))
 JUDGE_VERSION = os.getenv("RAIL_JUDGE", "v1").lower()
-# 감속·정지를 주행 분석 결과에서 낼지. 기본은 v2 에서만 켠다(v1 은 예전처럼 구간 규칙이 낸다). 환경 변수로 따로 켜고 끈다.
-MOTION_FROM_PASS = os.getenv("RAIL_MOTION_FROM_PASS", "1" if JUDGE_VERSION == "v2" else "0").lower() in ("1", "true", "yes")
+# 경보를 주행 분석 결과에서 낼지. v2 는 주행 분석 결과에서(앞 구간 미리 보기), v1 은 예전처럼 구간 규칙에서 낸다.
+ALERT_FROM_PASS = JUDGE_VERSION == "v2"
+ALERT_LEVELS = ("ok", "caution", "danger")
 _BASELINE_FROM_ENV = object()
+_HISTORY_FROM_ENV = object()
 
 RAIL_SIDES = ("left", "right")
 DEFECT_TYPES = ("normal", "joint_step", "vertical", "cross_level")
@@ -194,14 +198,18 @@ class DefectRuleEngine:
         segment_count: int = 20,
         rail_length_cm: float = 180.0,
         baseline_file=_BASELINE_FROM_ENV,
+        history_file=_HISTORY_FROM_ENV,
     ) -> None:
         # baseline_file=None 이면 기준선을 파일에 읽고 쓰지 않는다(재생 전용 엔진). 기본은 RAIL_BASELINE_FILE.
         store = os.getenv("RAIL_BASELINE_FILE", "rail_baseline.json") if baseline_file is _BASELINE_FROM_ENV else baseline_file
+        # 주행 한 번의 판정을 한 줄씩 쌓는 이력 파일. 추이를 보고 예측하는 재료다.
+        # RAIL_HISTORY_FILE 을 줬을 때만 쌓는다(비어 있으면 끔). 기준선을 파일에 두지 않는 재생 전용 엔진은 쌓지 않는다.
+        if history_file is _HISTORY_FROM_ENV:
+            history_file = os.getenv("RAIL_HISTORY_FILE", "") if baseline_file is _BASELINE_FROM_ENV else None
+        self.history_file = history_file or None
         self.segment_count = max(int(segment_count), 1)
         self.rail_length_mm = max(float(rail_length_cm) * 10.0, 1.0)
         self.segment_mm = self.rail_length_mm / self.segment_count
-        # 주행 분석 결과로 감속·정지(앞 구간 미리 보기). 서버를 끄지 않고 /api/motion_from_pass 로 바꿀 수 있다
-        self.motion_from_pass = MOTION_FROM_PASS
         # 주행 단위 파형 적합 (논문 2.2절). 완만한 결함은 구간 규칙이 못 잡으므로 이 결과가 우선한다.
         if JUDGE_VERSION == "v2":
             # 가상 시운전으로 찾은 네 문제를 고친 수정안(rail_judge_v2.py). 기본은 논문 검증본(v1).
@@ -257,7 +265,7 @@ class DefectRuleEngine:
             "version": JUDGE_VERSION,
             "ai": ai is not None,
             "ai_models": getattr(ai, "n_models", 0) if ai is not None else 0,
-            "motion_from_pass": self.motion_from_pass,
+            "alert_from_pass": ALERT_FROM_PASS,
             "rail_length_cm": self.rail_length_mm / 10.0,
             "segment_count": self.segment_count,
         }
@@ -387,7 +395,22 @@ class DefectRuleEngine:
         result = self.pass_analyzer.analyze(profile)
         if result is not None:
             self.pass_result = result
+            self._append_history(result)
         return result
+
+    def _append_history(self, result: dict) -> None:
+        """주행 한 번의 판정을 이력 파일에 한 줄(JSON)로 더한다. 쓰지 못해도 판정은 계속한다."""
+        if not self.history_file:
+            return
+        try:
+            line = json.dumps(history_record(result, recorded_at=time.time()), ensure_ascii=False)
+            folder = os.path.dirname(self.history_file)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(self.history_file, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except (OSError, TypeError, ValueError):
+            pass
 
     def _pass_defects(self) -> list[dict]:
         """주행 분석 결과의 결함 목록. v2 는 여러 개(defects), v1 은 대표 하나. 센서 점검은 레일 결함이 아니라 뺀다."""
@@ -508,10 +531,10 @@ class DefectRuleEngine:
             if 0 <= ahead < self.segment_count
             else "ok"
         )
-        motion = _motion(current.stage, ahead_stage)
-        if self.motion_from_pass and self.pass_result is not None:
-            # 판정과 신호를 같은 근거(주행 분석 결과)로. 진행 방향 앞 구간까지 보고 결함 전에 감속·정지한다.
-            motion = self._motion_from_pass(index)
+        alert_level = _alert_level(current.stage, ahead_stage)
+        if ALERT_FROM_PASS and self.pass_result is not None:
+            # 판정과 경보를 같은 근거(주행 분석 결과)로. 진행 방향 앞 구간까지 보고 결함에 닿기 전에 알린다.
+            alert_level = self._alert_from_pass(index)
         defects = self.defect_list()
         return {
             "ready": True,
@@ -538,25 +561,25 @@ class DefectRuleEngine:
             "pass_result": self.pass_result,
             "baseline_mode": self.baseline_mode,
             "baseline_passes": self.pass_analyzer.baseline_count,
-            "motion": motion,
+            "alert_level": alert_level,
             "defects": defects,
             "rail_risk_left": self._risk_array("left"),
             "rail_risk_right": self._risk_array("right"),
         }
 
-    def _motion_from_pass(self, index: int) -> str:
+    def _alert_from_pass(self, index: int) -> str:
         risk_l = self._risk_array("left")
         risk_r = self._risk_array("right")
         scores = []
-        for k in range(0, MOTION_LOOKAHEAD_SEGMENTS + 1):
+        for k in range(0, ALERT_LOOKAHEAD_SEGMENTS + 1):
             i = index + self.direction * k
             if 0 <= i < self.segment_count:
                 scores.append(max(risk_l[i], risk_r[i]))
         if any(v >= STAGE_SCORE["danger"] for v in scores):
-            return "stop"
+            return "danger"
         if any(v >= STAGE_SCORE["caution"] for v in scores):
-            return "slow"
-        return "cruise"
+            return "caution"
+        return "ok"
 
     def defect_list(self) -> list[dict]:
         defects: list[dict] = []
@@ -669,7 +692,7 @@ class DefectRuleEngine:
             "roll_deg": None,
             "distance_delta_mm": None,
             "magnitude_mm": 0.0,
-            "motion": "cruise",
+            "alert_level": "ok",
             "defects": [],
             "rail_risk_left": [0.0] * self.segment_count,
             "rail_risk_right": [0.0] * self.segment_count,
@@ -754,9 +777,59 @@ def _classify(
     return "normal", max(abs(m_change), abs(delta))
 
 
-def _motion(current_stage: str, ahead_stage: str) -> str:
+def _alert_level(current_stage: str, ahead_stage: str) -> str:
     if current_stage == "danger" or ahead_stage == "danger":
-        return "stop"
+        return "danger"
     if current_stage == "caution" or ahead_stage == "caution":
-        return "slow"
-    return "cruise"
+        return "caution"
+    return "ok"
+
+
+def worst_alert(levels) -> str:
+    """여러 경보 수준 가운데 가장 높은 것. 모르는 값은 건너뛴다."""
+    chosen = 0
+    for level in levels:
+        if level in ALERT_LEVELS:
+            chosen = max(chosen, ALERT_LEVELS.index(level))
+    return ALERT_LEVELS[chosen]
+
+
+_HISTORY_KEYS = (
+    "defect_type", "stage", "magnitude_mm", "side", "from_mm", "to_mm",
+    "passes_used", "sizes_mm", "ai_sizes_mm", "ai_spread_mm",
+    "residual_rms_mm", "drift_mm", "rebaseline_recommended", "low_confidence", "encoder_scale",
+)
+
+
+def history_record(result: dict, *, recorded_at: float) -> dict:
+    """주행 분석 결과에서 이력에 남길 값만 고른다. 파형 같은 큰 배열은 넣지 않는다."""
+    record: dict = {"recorded_at": round(float(recorded_at), 3), "judge": JUDGE_VERSION}
+    for key in _HISTORY_KEYS:
+        if key in result:
+            record[key] = result[key]
+    defects = []
+    for d in result.get("defects") or []:
+        if isinstance(d, dict):
+            defects.append({k: d.get(k) for k in ("defect_type", "stage", "side", "from_mm", "to_mm", "magnitude_mm") if k in d})
+    record["defects"] = defects
+    record["sensor_check"] = bool(result.get("sensor_check"))
+    return record
+
+
+def read_history(path: str | None, *, limit: int = 200) -> list[dict]:
+    """이력 파일의 마지막 limit 줄을 오래된 것부터 돌려준다. 깨진 줄은 건너뛴다."""
+    if not path or not os.path.isfile(path):
+        return []
+    rows: list[dict] = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                rows.append(item)
+    return rows[-max(int(limit), 1):]

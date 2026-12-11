@@ -102,7 +102,7 @@ class PipelineTests(unittest.TestCase):
     def test_four_classes_and_three_stages(self) -> None:
         engine = DefectRuleEngine(segment_count=20, rail_length_cm=100.0)
         seen = set()
-        motions = set()
+        alerts = set()
         for lap in (1, 2, 3):
             for x in range(0, 101):
                 left = main.generate_crane_demo_sample(float(x), "left", lap)
@@ -112,12 +112,13 @@ class PipelineTests(unittest.TestCase):
                 right["_received_at"] = stamp
                 snapshot = engine.evaluate_pair(left, right)
                 seen.add(snapshot["defect_type"])
-                motions.add(snapshot["motion"])
+                alerts.add(snapshot["alert_level"])
         self.assertIn("joint_step", seen)
         self.assertIn("vertical", seen)
         self.assertIn("cross_level", seen)
-        self.assertIn("stop", motions)
-        self.assertIn("slow", motions)
+        self.assertIn("danger", alerts)
+        self.assertIn("caution", alerts)
+        self.assertNotIn("motion", snapshot)
         types = {item["defect_type"] for item in engine.defect_list()}
         self.assertIn("joint_step", types)
         self.assertTrue(any(item.get("remaining_s") is not None for item in engine.defect_list()))
