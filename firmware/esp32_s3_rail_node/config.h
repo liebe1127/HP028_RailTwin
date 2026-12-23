@@ -4,7 +4,7 @@
 // 전진은 빨간 모터 기판 쪽. 2026-09-25 실물에서 f 명령으로 확인했다.
 // 전진을 바라봤을 때 코드의 왼쪽이 어느 쪽인지는 아직 확정하지 않았다.
 
-constexpr char FIRMWARE_VERSION[] = "0.6.8-draft";
+constexpr char FIRMWARE_VERSION[] = "0.8.0-draft";
 
 constexpr int SDA_L = 11;
 constexpr int SCL_L = 12;
@@ -94,3 +94,18 @@ constexpr char TOPIC_STA_L[] = "rail/v1/nodes/rail-left-01/status";
 constexpr char TOPIC_STA_R[] = "rail/v1/nodes/rail-right-01/status";
 constexpr char TOPIC_CMD_L[] = "rail/v1/nodes/rail-left-01/command";
 constexpr char TOPIC_CMD_R[] = "rail/v1/nodes/rail-right-01/command";
+
+// ── 크레인 추종 (2026-12-23, 0.8.0) ──────────────────────
+// 서버의 가상 갠트리크레인 위치(레일 좌표 mm)를 받아, 차체 앞면과 크레인 사이 간격을 유지한다.
+// 간격이 목표보다 크면 달리고, 가까워질수록 듀티를 줄이고, 목표에 닿으면 멈춘다. 뒤로는 가지 않는다.
+// 서버 crane_follow.py 의 CRANE_FOLLOW_GAP_MM, CART_NOSE_START_MM 과 같은 값이어야 한다.
+// 0.7.0 은 가속도 측정 설정 변경(개발계획 결정 대기 4)에 남겨 둔다.
+constexpr char TOPIC_CRANE[] = "rail/v1/crane/position";
+constexpr float CART_NOSE_START_MM = 600.0f;  // 출발 자세의 차체 앞면 = 구동바퀴 접점 58 cm + 2 cm
+constexpr float FOLLOW_GAP_MM = 200.0f;       // 축소 모형 20 cm (현장 20 m)
+constexpr float FOLLOW_FULL_MM = 60.0f;       // 목표보다 이만큼 이상 벌어지면 평속(DUTY_CRUISE)
+constexpr float FOLLOW_RESUME_MM = 10.0f;     // 멈춘 뒤에는 이만큼 더 벌어져야 다시 출발 (멈춤·출발 떨림 방지)
+// 바퀴가 움직이기 시작하는 최소 듀티. 실물에서 확인하지 않은 잠정값이다.
+// 이음부에서 서면 올린다. 9/28 듀티 120은 평지를 갔다.
+constexpr uint8_t DUTY_FOLLOW_MIN = 100;
+constexpr uint32_t CRANE_STALE_MS = 1000;     // 크레인 위치가 이 시간 넘게 안 오면 멈춘다
