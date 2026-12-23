@@ -4,7 +4,7 @@
 // 전진은 빨간 모터 기판 쪽. 2026-09-25 실물에서 f 명령으로 확인했다.
 // 전진을 바라봤을 때 코드의 왼쪽이 어느 쪽인지는 아직 확정하지 않았다.
 
-constexpr char FIRMWARE_VERSION[] = "0.6.8-draft";
+constexpr char FIRMWARE_VERSION[] = "0.6.9-draft";
 
 constexpr int SDA_L = 11;
 constexpr int SCL_L = 12;

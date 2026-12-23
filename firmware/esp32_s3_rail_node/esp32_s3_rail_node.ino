@@ -4,12 +4,14 @@
    하는 일
    - 좌·우 간격, 가속도 3축, 자이로 3축, 온도, 바퀴 위치를 같은 시각에 읽는다
    - 주행 중일 때만 서버 JSON 배치를 보낸다. 멈춰 있으면 연결만 유지한다
-   - 평속·감속·정지는 서버 명령을 따른다
-   - 세로 충격이 크면 서버 명령과 상관없이 바퀴를 멈춘다
+   - 주행·정지는 BOOT 버튼과 USB 시리얼 글자로만 한다
+   - 세로 충격이 크면 바퀴를 멈춘다 (대차 보호). c 나 다음 BOOT 주행으로 푼다
+   - 서버 명령은 위치 0({"action":"zero"}) 하나만 받는다. 다른 명령은 무시한다
    - 멈춰 있을 때의 간격 잡음은 평균으로 눌러 보낸다
 
    하지 않는 일
    - 이음부 단차·수직 변형·좌우 높이차 판정. 그건 서버가 한다
+   - 서버 명령으로 감속·정지. 2026-12부터 서버는 경보만 내고 대차를 세우지 않는다 (0.6.9)
 
    secrets.h 가 없으면 USB 글자만 출력하고 와이파이는 켜지 않는다.
    시리얼 115200, 줄 바꿈 없음.
@@ -41,8 +43,7 @@ volatile long encL = 0;
 volatile long encR = 0;
 
 enum Motion { MOTION_CRUISE, MOTION_SLOW, MOTION_STOP };
-Motion motionL = MOTION_STOP;
-Motion motionR = MOTION_STOP;
+Motion motion = MOTION_STOP;  // BOOT 버튼과 시리얼 글자로만 바뀐다
 int driveSign = 1;  // +1 전진(빨간 기판 쪽), -1 후진
 bool shockLatch = false;
 uint32_t runUntilMs = 0;
@@ -231,20 +232,7 @@ void motorApply(int sign, uint8_t dutyL, uint8_t dutyR) {
   analogWrite(ENA_R, dutyR);
 }
 
-Motion parseMotion(const String &body) {
-  if (body.indexOf("stop") >= 0) return MOTION_STOP;
-  if (body.indexOf("slow") >= 0) return MOTION_SLOW;
-  if (body.indexOf("cruise") >= 0) return MOTION_CRUISE;
-  return MOTION_STOP;
-}
-
-int motionRank(Motion m) { return m == MOTION_STOP ? 2 : (m == MOTION_SLOW ? 1 : 0); }
-
-Motion effectiveMotion() {
-  return motionRank(motionL) >= motionRank(motionR) ? motionL : motionR;
-}
-
-bool runActive() { return effectiveMotion() != MOTION_STOP; }
+bool runActive() { return motion != MOTION_STOP; }
 
 const char *motionName(Motion m) {
   if (m == MOTION_CRUISE) return "cruise";
@@ -257,7 +245,7 @@ void applyDrive() {
     motorStop();
     return;
   }
-  Motion m = effectiveMotion();
+  Motion m = motion;
   if (m == MOTION_STOP) {
     motorStop();
     return;
@@ -283,16 +271,15 @@ void zeroEncoders() {
 }
 
 #if MQTT_ENABLED
+// 서버 명령은 위치 0 하나. 서버는 좌·우 토픽에 같은 명령을 보내므로 두 번 받아도 결과가 같다.
+// 0.6.8까지 받던 {"motion": ...} 은 무시한다. 예전에는 모르는 명령도 정지로 읽었다.
 void onCommand(String &topic, String &body) {
-  if (body.indexOf("zero") >= 0) {
+  if (body.indexOf("\"action\"") >= 0 && body.indexOf("\"zero\"") >= 0) {
     zeroEncoders();
-    Serial.println("위치 0");
+    Serial.printf("위치 0 (%s)\n", topic.indexOf(DEVICE_L) >= 0 ? "left" : "right");
     return;
   }
-  Motion m = parseMotion(body);
-  if (topic.indexOf(DEVICE_L) >= 0) motionL = m;
-  else if (topic.indexOf(DEVICE_R) >= 0) motionR = m;
-  Serial.printf("명령 %s  →  적용 %s\n", body.c_str(), motionName(effectiveMotion()));
+  Serial.printf("모르는 명령 무시: %s\n", body.c_str());
 }
 
 void fillLwt(char *dst, size_t n, const char *device, const char *side) {
@@ -552,14 +539,14 @@ void printLive() {
                 haveRawR ? gapMM(lastRawR * ADS_LSB * DIV, false) : NAN,
                 okL ? az : NAN,
                 okR ? bz : NAN,
-                shockLatch ? "충격정지" : motionName(effectiveMotion()),
+                shockLatch ? "충격정지" : motionName(motion),
                 driveSign > 0 ? "전진" : "후진",
                 syncTrimNow);
 }
 
 void endTimedRun(const char *why) {
   runUntilMs = 0;
-  motionL = motionR = MOTION_STOP;
+  motion = MOTION_STOP;
   Serial.println(why);
   printLive();
 }
@@ -567,7 +554,7 @@ void endTimedRun(const char *why) {
 void beginTimedRun() {
   shockLatch = false;
   driveSign = 1;
-  motionL = motionR = MOTION_CRUISE;
+  motion = MOTION_CRUISE;
   zeroEncoders();
   runUntilMs = millis() + BUTTON_RUN_MS;
   Serial.println("BOOT 전진 25초");
@@ -587,7 +574,7 @@ void pollBoot() {
     bootEdgeMs = now;
     if (runUntilMs != 0) {
       runUntilMs = 0;
-      motionL = motionR = MOTION_STOP;
+      motion = MOTION_STOP;
       Serial.println("BOOT 정지");
     } else {
       beginTimedRun();
@@ -605,15 +592,15 @@ void handleSerial() {
   if (c == 'g' || c == 's' || c == 'b' || c == '0') runUntilMs = 0;
   if (c == 'g') {
     driveSign = 1;
-    motionL = motionR = MOTION_CRUISE;
+    motion = MOTION_CRUISE;
   } else if (c == 's') {
     driveSign = 1;
-    motionL = motionR = MOTION_SLOW;
+    motion = MOTION_SLOW;
   } else if (c == 'b') {
     driveSign = -1;
-    motionL = motionR = MOTION_CRUISE;
+    motion = MOTION_CRUISE;
   } else if (c == '0') {
-    motionL = motionR = MOTION_STOP;
+    motion = MOTION_STOP;
   } else if (c == 'z') {
     zeroEncoders();
     Serial.println("위치 0");
