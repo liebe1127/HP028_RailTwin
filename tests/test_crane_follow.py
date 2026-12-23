@@ -1,4 +1,5 @@
-from crane_follow import VirtualCrane, cart_nose_from_sensor_mm
+import main
+from crane_follow import VirtualCrane
 
 
 def test_crane_starts_gap_ahead_of_cart_nose():
@@ -40,7 +41,16 @@ def test_speed_is_clamped():
 
 def test_snapshot_gap_from_cart_nose():
     crane = VirtualCrane(1800.0, gap_mm=200.0, nose_start_mm=600.0)
-    nose = cart_nose_from_sensor_mm(270.0 + 100.0, sensor_start_mm=270.0, nose_start_mm=600.0)
-    assert nose == 700.0
-    assert crane.snapshot(nose)["gap_now_mm"] == 100.0
+    assert crane.snapshot(700.0)["gap_now_mm"] == 100.0
     assert crane.mqtt_payload()["x_mm"] == 800.0
+
+
+def test_cart_nose_uses_encoder_and_ignores_positions_before_reset(monkeypatch):
+    monkeypatch.setattr(main, "latest_ws_payload_by_side", {
+        "left": {"device_id": "rail-left-01", "ts": 100.0, "position_mm": 90.0},
+        "right": {"device_id": "rail-right-01", "ts": 100.0, "position_mm": 110.0},
+    })
+    monkeypatch.setattr(main, "crane_reset_at", 0.0)
+    assert main.estimated_cart_nose_mm() == 700.0
+    monkeypatch.setattr(main, "crane_reset_at", 200.0)
+    assert main.estimated_cart_nose_mm() is None

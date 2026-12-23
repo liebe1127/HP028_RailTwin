@@ -54,10 +54,8 @@ from crane_follow import (
     CRANE_TICK_S,
     CRANE_TOPIC,
     VirtualCrane,
-    cart_nose_from_sensor_mm,
 )
-from pass_analysis import SENSOR_OFFSET_MM
-from rail_defect import ENCODER_ZERO_RAIL_MM, DefectRuleEngine, read_history, worst_alert
+from rail_defect import DefectRuleEngine, read_history, worst_alert
 from replay_csv import CFG, feed as feed_measured_csv, files_for as measured_files_for
 from run_export import (
     ExportTooLarge,
@@ -355,16 +353,29 @@ def publish_crane_position() -> bool:
     return True
 
 
+# 이 시각보다 앞선 대차 위치는 화면용 간격에 쓰지 않는다. 리셋하면 대차가 서 있어 새 위치가 오지 않으므로,
+# 이 값이 없으면 직전 주행의 끝 위치가 화면에 남는다.
+crane_reset_at: float = 0.0
+
+
 def estimated_cart_nose_mm() -> float | None:
-    """최신 센서 레일 좌표에서 검측차 앞면을 어림한다. 실물 데이터가 없으면 None."""
+    """검측차 앞면의 레일 위치. 펌웨어와 같은 계산(출발 자세 + 엔코더 이동 거리, 좌·우 평균)이다.
+
+    리셋 뒤에 받은 실물 데이터가 없으면 None.
+    """
+    travels: list[float] = []
     for side in RAIL_SIDES:
         payload = latest_ws_payload_by_side.get(side) or {}
         if str(payload.get("device_id") or "").startswith("demo"):
             continue
-        rail_mm = payload.get("rail_x_mm")
-        if isinstance(rail_mm, (int, float)):
-            return cart_nose_from_sensor_mm(rail_mm, ENCODER_ZERO_RAIL_MM + SENSOR_OFFSET_MM)
-    return None
+        ts, travel = payload.get("ts"), payload.get("position_mm")
+        if not isinstance(ts, (int, float)) or ts <= crane_reset_at:
+            continue
+        if isinstance(travel, (int, float)):
+            travels.append(float(travel))
+    if not travels:
+        return None
+    return virtual_crane.nose_start_mm + sum(travels) / len(travels)
 
 
 def crane_snapshot() -> dict:
@@ -1307,7 +1318,9 @@ async def crane_control(body: dict):
     elif action == "stop":
         virtual_crane.stop()
     elif action == "reset":
+        global crane_reset_at
         virtual_crane.reset()
+        crane_reset_at = time.time()
         sent = publish_follow(False)
         publish_position_zero()
     elif action == "speed" and speed is not None:

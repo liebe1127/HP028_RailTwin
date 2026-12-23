@@ -10,7 +10,7 @@
   펌웨어는 위치가 CRANE_STALE_MS 동안 안 오면 멈춘다. 그래서 크레인이 서 있어도 위치를 계속 보낸다.
 
 검측차 앞면 위치는 펌웨어와 같은 가정을 쓴다: 출발 때 앞면이 CART_NOSE_START_MM
-(구동바퀴 접점 58 cm + 2 cm). 서버는 센서 레일 좌표에서 앞면을 어림해 화면에 간격을 보여 준다.
+(구동바퀴 접점 58 cm + 2 cm). 서버도 같은 식(출발 위치 + 엔코더 이동 거리)으로 앞면을 구해 화면에 간격을 보여 준다.
 """
 
 from __future__ import annotations
@@ -120,8 +120,3 @@ class VirtualCrane:
             "seq": self.seq,
             "updated_at": self.updated_at,
         }
-
-
-def cart_nose_from_sensor_mm(sensor_rail_mm: float, sensor_start_mm: float, nose_start_mm: float = CART_NOSE_START_MM) -> float:
-    """센서 레일 좌표 → 검측차 앞면 레일 좌표. 차체가 단단하다고 보고 출발 자세의 거리 차를 그대로 더한다."""
-    return float(sensor_rail_mm) + (float(nose_start_mm) - float(sensor_start_mm))
