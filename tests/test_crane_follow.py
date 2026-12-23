@@ -8,16 +8,16 @@ def test_crane_starts_gap_ahead_of_cart_nose():
     assert not crane.moving and not crane.follow
 
 
-def test_crane_moves_right_and_stops_at_rail_end():
+def test_crane_moves_right_and_stops_one_gap_past_rail_end():
     crane = VirtualCrane(1800.0, gap_mm=200.0, nose_start_mm=600.0, speed_mm_s=30.0)
     crane.start()
     assert crane.follow
     crane.step(10.0)
     assert crane.x_mm == 1100.0
     crane.step(100.0)
-    assert crane.x_mm == 1800.0
+    assert crane.x_mm == 2000.0  # 검측차 앞면 목표 = 2000 - 200 = 레일 끝 1800
     assert crane.at_end and not crane.moving
-    crane.start()  # 레일 끝에서는 다시 출발하지 않는다
+    crane.start()  # 끝 자리에서는 다시 출발하지 않는다
     assert not crane.moving
 
 

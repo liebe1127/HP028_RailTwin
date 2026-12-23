@@ -1228,7 +1228,7 @@
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(gx - 4, ys[0] - 16, 8, ys[1] - ys[0] + 32);
       }
-      if (craneState && Number.isFinite(Number(craneState.x_mm))) {
+      if (craneState && Number.isFinite(Number(craneState.x_mm)) && Number(craneState.x_mm) / 10 <= span) {
         const cx = pad + (Math.min(span, Math.max(0, Number(craneState.x_mm) / 10)) / span) * (w - pad * 2);
         ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
         ctx.fillRect(cx - 3, ys[0] - 22, 6, ys[1] - ys[0] + 44);
@@ -1421,7 +1421,7 @@
         gapEl.style.color = gap < target - 30 ? '#f87171' : (gap > target + 60 ? '#fbbf24' : '#4ade80');
       }
       const badge = document.getElementById('crane-badge');
-      badge.textContent = c.at_end ? '레일 끝' : (c.moving ? '크레인 이동' : (c.follow ? '크레인 정지' : '대기'));
+      badge.textContent = c.at_end ? '크레인 끝 도착' : (c.moving ? '크레인 이동' : (c.follow ? '크레인 정지' : '대기'));
       badge.style.color = c.moving ? '#fbbf24' : '';
       badge.style.borderColor = c.moving ? '#b45309' : '';
       drawCraneCanvas(c);
@@ -1441,19 +1441,22 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
       const pad = 12;
-      const spanMm = Number(c.rail_end_mm) || LIVE_RAIL_CM * 10;
+      const railMm = Number(c.rail_end_mm) || LIVE_RAIL_CM * 10;
+      // 크레인은 레일 끝보다 간격만큼 더 가므로 그림을 오른쪽으로 늘린다
+      const spanMm = Math.max(railMm, Number(c.crane_end_mm) || railMm) + 60;
       const px = (mm) => pad + (Math.min(spanMm, Math.max(0, mm)) / spanMm) * (w - pad * 2);
       const railY = h - 22;
 
       // 레일과 이음부
       ctx.fillStyle = '#334155';
-      ctx.fillRect(pad, railY, w - pad * 2, 4);
+      ctx.fillRect(pad, railY, px(railMm) - pad, 4);
+      ctx.fillRect(px(railMm) - 1, railY - 6, 2, 14);
       ctx.fillStyle = '#94a3b8';
       CRANE_JOINTS_MM.forEach((j) => ctx.fillRect(px(j) - 1, railY - 3, 2, 10));
       ctx.font = '10px sans-serif';
       ctx.fillStyle = '#64748b';
       ctx.fillText('0', pad, h - 4);
-      ctx.fillText(`${(spanMm / 10).toFixed(0)} cm`, w - pad - 34, h - 4);
+      ctx.fillText(`${(railMm / 10).toFixed(0)} cm`, px(railMm) - 18, h - 4);
 
       // 검측차: 서버가 어림한 앞면, 없으면 출발 자세를 흐리게
       const nose = c.cart_nose_mm != null ? Number(c.cart_nose_mm) : Number(c.nose_start_mm);
@@ -1482,7 +1485,7 @@
       ctx.fillRect(cx + 5, railY - 50, 4, 50);
       ctx.fillRect(cx - 12, railY - 54, 24, 6);
       ctx.fillStyle = '#fbbf24';
-      ctx.fillText('크레인', cx + 14, railY - 44);
+      ctx.fillText('크레인', cx + 50 > w ? cx - 46 : cx + 14, railY - 44);
     }
 
     function connect() {

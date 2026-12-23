@@ -5,7 +5,8 @@
 
 - 좌표는 레일 좌표(mm, 레일 왼쪽 끝 0, 오른쪽 끝 RAIL_LENGTH_CM*10)다. 결함 구간·센서 위치와 같다.
 - 크레인은 검측차 오른쪽(진행 방향 앞)에 있다. 간격은 "크레인 위치 - 검측차 앞면 위치"다.
-- 크레인은 오른쪽으로만 가고, 레일 끝에서 멈춘다. 왼쪽으로 돌아가는 것은 리셋뿐이다.
+- 크레인은 오른쪽으로만 가고, 레일 끝 + 간격(200 cm)에서 멈춘다. 그래야 검측차 앞면이 레일 끝(180 cm)까지 간다.
+  모형에는 크레인이 없으니 레일 밖 20 cm 는 위치 값만 있는 가상 구간이다. 왼쪽으로 돌아가는 것은 리셋뿐이다.
 - 속도 조절은 대차 펌웨어가 한다. 서버는 크레인 위치만 MQTT 로 보낸다(MQTT_CRANE_TOPIC).
   펌웨어는 위치가 CRANE_STALE_MS 동안 안 오면 멈춘다. 그래서 크레인이 서 있어도 위치를 계속 보낸다.
 
@@ -51,7 +52,12 @@ class VirtualCrane:
     @property
     def start_x_mm(self) -> float:
         """출발 자세의 검측차 앞면에서 간격만큼 오른쪽."""
-        return min(self.rail_end_mm, self.nose_start_mm + self.gap_mm)
+        return min(self.crane_end_mm, self.nose_start_mm + self.gap_mm)
+
+    @property
+    def crane_end_mm(self) -> float:
+        """크레인이 서는 자리. 검측차가 간격을 두고 따라와 앞면이 레일 끝에 닿는 위치."""
+        return self.rail_end_mm + self.gap_mm
 
     @staticmethod
     def _clamp_speed(value: float) -> float:
@@ -77,14 +83,14 @@ class VirtualCrane:
 
     @property
     def at_end(self) -> bool:
-        return self.x_mm >= self.rail_end_mm - 1e-6
+        return self.x_mm >= self.crane_end_mm - 1e-6
 
     def step(self, dt: float) -> None:
         self.seq += 1
         self.updated_at = time.time()
         if not self.moving or dt <= 0:
             return
-        self.x_mm = min(self.rail_end_mm, self.x_mm + self.speed_mm_s * dt)
+        self.x_mm = min(self.crane_end_mm, self.x_mm + self.speed_mm_s * dt)
         if self.at_end:
             self.moving = False
 
@@ -114,6 +120,7 @@ class VirtualCrane:
             "target_gap_mm": self.gap_mm,
             "start_x_mm": self.start_x_mm,
             "rail_end_mm": self.rail_end_mm,
+            "crane_end_mm": self.crane_end_mm,
             "nose_start_mm": self.nose_start_mm,
             "cart_nose_mm": None if cart_nose_mm is None else round(cart_nose_mm, 1),
             "gap_now_mm": gap_now,
