@@ -299,6 +299,37 @@
         <p id="crane-track-note" class="text-[10px] text-slate-500 mt-1">점은 구동바퀴 접점입니다. 엔코더 0은 58 cm이고, 122 cm를 구르면 180 cm 끝입니다.</p>
       </div>
 
+      <div id="crane-follow" class="mb-4 rounded-lg border border-slate-800 bg-slate-900/40 p-3">
+        <div class="flex items-center justify-between mb-2 gap-2">
+          <span class="text-[11px] text-slate-400">크레인 추종 · 가상 갠트리크레인</span>
+          <span id="crane-badge" class="text-[10px] px-2 py-0.5 rounded-full border border-slate-600 text-slate-400">대기</span>
+        </div>
+        <canvas id="crane-canvas" class="w-full block" style="height:84px"></canvas>
+        <div class="grid grid-cols-3 gap-2 text-center mt-2">
+          <div class="rounded-lg bg-slate-900/60 p-2">
+            <div class="text-[10px] text-slate-500">크레인 위치</div>
+            <div id="val-crane-x" class="mono text-lg">—</div>
+          </div>
+          <div class="rounded-lg bg-slate-900/60 p-2">
+            <div id="lbl-crane-gap" class="text-[10px] text-slate-500">간격 (목표 20 cm)</div>
+            <div id="val-crane-gap" class="mono text-lg">—</div>
+          </div>
+          <div class="rounded-lg bg-slate-900/60 p-2">
+            <div class="text-[10px] text-slate-500">크레인 속도</div>
+            <div id="val-crane-speed" class="mono text-lg">—</div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 mt-2">
+          <button id="btn-crane-start" type="button" class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-600 bg-slate-900/80 text-slate-200 hover:border-sky-600 hover:text-sky-200 transition-colors">크레인 출발</button>
+          <button id="btn-crane-stop" type="button" class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-600 bg-slate-900/80 text-slate-200 hover:border-sky-600 hover:text-sky-200 transition-colors">크레인 정지</button>
+          <button id="btn-crane-reset" type="button" class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-600 bg-slate-900/80 text-slate-200 hover:border-sky-600 hover:text-sky-200 transition-colors">시작 자리로 리셋</button>
+          <label class="text-[11px] text-slate-400 flex items-center gap-1">속도
+            <input id="crane-speed" type="number" min="0" max="5" step="0.5" value="3"
+              class="w-14 rounded border border-slate-600 bg-slate-950 px-1 py-0.5 mono text-slate-200"> cm/s</label>
+        </div>
+        <p class="text-[10px] text-slate-500 mt-2">크레인은 서버가 만드는 가상 위치입니다. 검측차 펌웨어가 이 위치를 받아 앞 간격을 유지하도록 속도를 줄이고, 크레인이 서면 따라 섭니다. 리셋은 검측차를 레일 왼쪽 끝 시작 자리에 둔 뒤 누르세요(엔코더도 0이 됩니다). 화면의 간격은 엔코더로 계산한 값입니다.</p>
+      </div>
+
       <div class="grid grid-cols-3 gap-2 text-center">
         <div class="rounded-lg bg-slate-900/60 p-2">
           <div class="text-[10px] text-slate-500">MPU AX L</div>
@@ -1197,6 +1228,13 @@
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(gx - 4, ys[0] - 16, 8, ys[1] - ys[0] + 32);
       }
+      if (craneState && Number.isFinite(Number(craneState.x_mm)) && Number(craneState.x_mm) / 10 <= span) {
+        const cx = pad + (Math.min(span, Math.max(0, Number(craneState.x_mm) / 10)) / span) * (w - pad * 2);
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
+        ctx.fillRect(cx - 3, ys[0] - 22, 6, ys[1] - ys[0] + 44);
+        ctx.font = '11px sans-serif';
+        ctx.fillText('CRANE', cx + 6, ys[0] - 24);
+      }
       ctx.fillStyle = '#64748b';
       ctx.font = '11px sans-serif';
       ctx.fillText('LEFT', pad, ys[0] - 14);
@@ -1320,6 +1358,136 @@
       }
     }
 
+    // ── 가상 갠트리크레인 (crane_follow.py, /api/crane) ──
+    let craneState = null;
+    const CART_LENGTH_MM = 580;  // 뒷바퀴(2 cm)부터 앞면(60 cm)까지. 화면 표시용
+    const CRANE_JOINTS_MM = [600, 1200];
+
+    function onCraneMessage(c) {
+      craneState = c;
+      renderCrane();
+    }
+
+    async function fetchCrane() {
+      if (!HTTP_BASE) return;
+      try {
+        const res = await fetch(HTTP_BASE + '/api/crane', { cache: 'no-store' });
+        if (res.ok) onCraneMessage(await res.json());
+      } catch {
+        /* 서버가 크레인 기능이 없는 버전이면 패널만 비어 있다 */
+      }
+    }
+
+    async function craneAction(action) {
+      if (!HTTP_BASE) {
+        pushLog('크레인 조작 실패: 대시보드를 서버 /dashboard 로 열어주세요');
+        return;
+      }
+      const cmS = Number(document.getElementById('crane-speed').value);
+      const body = { action };
+      if (Number.isFinite(cmS)) body.speed_mm_s = cmS * 10;
+      try {
+        const res = await fetch(HTTP_BASE + '/api/crane', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.detail || res.statusText);
+        onCraneMessage(out);
+        const names = { start: '출발', stop: '정지', reset: '리셋', speed: '속도 변경' };
+        const boardNote = out.board_command_sent === false ? ' (대차에 명령을 보내지 못함: MQTT 미연결)' : '';
+        pushLog(`크레인 ${names[action] || action}${boardNote}`);
+      } catch (err) {
+        pushLog(`크레인 조작 실패: ${err.message || err}`);
+      }
+    }
+
+    function renderCrane() {
+      const c = craneState;
+      if (!c) return;
+      const target = Number(c.target_gap_mm) || 200;
+      document.getElementById('lbl-crane-gap').textContent = `간격 (목표 ${(target / 10).toFixed(0)} cm)`;
+      document.getElementById('val-crane-x').textContent = `${(Number(c.x_mm) / 10).toFixed(1)} cm`;
+      document.getElementById('val-crane-speed').textContent = `${(Number(c.speed_mm_s) / 10).toFixed(1)} cm/s`;
+      const gapEl = document.getElementById('val-crane-gap');
+      const gap = c.gap_now_mm;
+      if (gap == null) {
+        gapEl.textContent = '—';
+        gapEl.style.color = '';
+      } else {
+        gapEl.textContent = `${(gap / 10).toFixed(1)} cm`;
+        gapEl.style.color = gap < target - 30 ? '#f87171' : (gap > target + 60 ? '#fbbf24' : '#4ade80');
+      }
+      const badge = document.getElementById('crane-badge');
+      badge.textContent = c.at_end ? '크레인 끝 도착' : (c.moving ? '크레인 이동' : (c.follow ? '크레인 정지' : '대기'));
+      badge.style.color = c.moving ? '#fbbf24' : '';
+      badge.style.borderColor = c.moving ? '#b45309' : '';
+      drawCraneCanvas(c);
+    }
+
+    function drawCraneCanvas(c) {
+      const canvas = document.getElementById('crane-canvas');
+      if (!canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, canvas.clientWidth || 300);
+      const h = Math.max(1, canvas.clientHeight || 84);
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const pad = 12;
+      const railMm = Number(c.rail_end_mm) || LIVE_RAIL_CM * 10;
+      // 크레인은 레일 끝보다 간격만큼 더 가므로 그림을 오른쪽으로 늘린다
+      const spanMm = Math.max(railMm, Number(c.crane_end_mm) || railMm) + 60;
+      const px = (mm) => pad + (Math.min(spanMm, Math.max(0, mm)) / spanMm) * (w - pad * 2);
+      const railY = h - 22;
+
+      // 레일과 이음부
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(pad, railY, px(railMm) - pad, 4);
+      ctx.fillRect(px(railMm) - 1, railY - 6, 2, 14);
+      ctx.fillStyle = '#94a3b8';
+      CRANE_JOINTS_MM.forEach((j) => ctx.fillRect(px(j) - 1, railY - 3, 2, 10));
+      ctx.font = '10px sans-serif';
+      ctx.fillStyle = '#64748b';
+      ctx.fillText('0', pad, h - 4);
+      ctx.fillText(`${(railMm / 10).toFixed(0)} cm`, px(railMm) - 18, h - 4);
+
+      // 검측차: 서버가 어림한 앞면, 없으면 출발 자세를 흐리게
+      const nose = c.cart_nose_mm != null ? Number(c.cart_nose_mm) : Number(c.nose_start_mm);
+      const known = c.cart_nose_mm != null;
+      const x0 = px(nose - CART_LENGTH_MM);
+      const x1 = px(nose);
+      ctx.fillStyle = known ? 'rgba(56, 189, 248, 0.85)' : 'rgba(56, 189, 248, 0.3)';
+      ctx.fillRect(x0, railY - 16, Math.max(2, x1 - x0), 14);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(known ? '검측차' : '검측차(위치 없음)', x0 + 4, railY - 20);
+
+      // 크레인이 원하는 검측차 앞면 위치(목표 간격)
+      const want = Number(c.x_mm) - (Number(c.target_gap_mm) || 200);
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.8)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px(want), railY - 30);
+      ctx.lineTo(px(want), railY + 6);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 갠트리크레인: 다리 두 개와 위 보
+      const cx = px(Number(c.x_mm));
+      ctx.fillStyle = c.moving ? '#f59e0b' : '#b45309';
+      ctx.fillRect(cx - 9, railY - 50, 4, 50);
+      ctx.fillRect(cx + 5, railY - 50, 4, 50);
+      ctx.fillRect(cx - 12, railY - 54, 24, 6);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText('크레인', cx + 50 > w ? cx - 46 : cx + 14, railY - 44);
+    }
+
     function connect() {
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
@@ -1331,11 +1499,17 @@
         pushLog(`WS 연결: ${WS_URL}`);
         refreshHealth();
         loadUnity();
+        fetchCrane();
       };
       ws.onmessage = (ev) => {
         try {
+          const parsed = JSON.parse(ev.data);
+          if (parsed && parsed.type === 'crane') {
+            onCraneMessage(parsed);
+            return;
+          }
           msgCount += 1;
-          queuePayload(JSON.parse(ev.data));
+          queuePayload(parsed);
         } catch {
           pushLog('JSON 파싱 실패');
         }
@@ -1450,7 +1624,12 @@
     document.getElementById('btn-demo').addEventListener('click', toggleDemo);
     document.getElementById('btn-reset-position').addEventListener('click', resetPosition);
     document.getElementById('btn-reset-risk').addEventListener('click', resetRailRisk);
+    document.getElementById('btn-crane-start').addEventListener('click', () => craneAction('start'));
+    document.getElementById('btn-crane-stop').addEventListener('click', () => craneAction('stop'));
+    document.getElementById('btn-crane-reset').addEventListener('click', () => craneAction('reset'));
+    document.getElementById('crane-speed').addEventListener('change', () => craneAction('speed'));
     window.addEventListener('resize', () => {
+      if (craneState) drawCraneCanvas(craneState);
       drawSpark('chart-seq', sparkSeq, '#f43f5e');
       drawSpark('chart-rate', sparkRate, '#2dd4bf');
       drawSpark('chart-crest', sparkCrest, '#f59e0b');
