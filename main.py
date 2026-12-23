@@ -50,7 +50,14 @@ from influxdb_client import Point, WritePrecision
 # ─────────────────────────────────────────────
 load_dotenv()
 
-from rail_defect import DefectRuleEngine, read_history, worst_alert
+from crane_follow import (
+    CRANE_TICK_S,
+    CRANE_TOPIC,
+    VirtualCrane,
+    cart_nose_from_sensor_mm,
+)
+from pass_analysis import SENSOR_OFFSET_MM
+from rail_defect import ENCODER_ZERO_RAIL_MM, DefectRuleEngine, read_history, worst_alert
 from replay_csv import CFG, feed as feed_measured_csv, files_for as measured_files_for
 from run_export import (
     ExportTooLarge,
@@ -321,6 +328,65 @@ def publish_position_zero() -> bool:
             retain=False,
         )
     return True
+
+
+# ─────────────────────────────────────────────
+#  가상 갠트리크레인 (crane_follow.py). 검측차 펌웨어가 이 위치를 받아 간격을 유지한다.
+# ─────────────────────────────────────────────
+virtual_crane = VirtualCrane(RAIL_LENGTH_CM * 10.0)
+
+
+def publish_follow(on: bool) -> bool:
+    """대차에 크레인 추종을 켜거나 끄라고 보낸다. 옛 펌웨어는 이 명령을 정지로 읽는다."""
+    client = mqtt_command_client
+    if client is None or not mqtt_state.get("connected"):
+        return False
+    payload = json.dumps({"follow": "on" if on else "off"}, ensure_ascii=False)
+    for device_id in ("rail-left-01", "rail-right-01"):
+        client.publish(f"{MQTT_TOPIC_PREFIX}/{device_id}/command", payload, qos=1, retain=False)
+    return True
+
+
+def publish_crane_position() -> bool:
+    client = mqtt_command_client
+    if client is None or not mqtt_state.get("connected"):
+        return False
+    client.publish(CRANE_TOPIC, json.dumps(virtual_crane.mqtt_payload()), qos=0, retain=False)
+    return True
+
+
+def estimated_cart_nose_mm() -> float | None:
+    """최신 센서 레일 좌표에서 검측차 앞면을 어림한다. 실물 데이터가 없으면 None."""
+    for side in RAIL_SIDES:
+        payload = latest_ws_payload_by_side.get(side) or {}
+        if str(payload.get("device_id") or "").startswith("demo"):
+            continue
+        rail_mm = payload.get("rail_x_mm")
+        if isinstance(rail_mm, (int, float)):
+            return cart_nose_from_sensor_mm(rail_mm, ENCODER_ZERO_RAIL_MM + SENSOR_OFFSET_MM)
+    return None
+
+
+def crane_snapshot() -> dict:
+    return {**virtual_crane.snapshot(estimated_cart_nose_mm()), "topic": CRANE_TOPIC}
+
+
+async def crane_loop(stop_event: asyncio.Event) -> None:
+    """크레인을 움직이고 위치를 계속 보낸다. 서 있을 때도 보낸다(펌웨어는 끊기면 멈춘다)."""
+    last = time.monotonic()
+    tick = 0
+    while not stop_event.is_set():
+        now = time.monotonic()
+        virtual_crane.step(now - last)
+        last = now
+        publish_crane_position()
+        tick += 1
+        if tick % 2 == 0:  # 화면은 5 Hz 면 충분하다
+            await ws_manager.broadcast(crane_snapshot())
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=CRANE_TICK_S)
+        except asyncio.TimeoutError:
+            pass
 
 
 _ZONE_KEYS = ("defect_type", "stage", "side", "from_mm", "to_mm", "magnitude_mm", "limit_mm")
@@ -1050,6 +1116,7 @@ async def lifespan(app: FastAPI):
         )
     consumer_task = asyncio.create_task(influx_consumer(stop_event), name="influx-consumer")
     tasks.append(consumer_task)
+    tasks.append(asyncio.create_task(crane_loop(stop_event), name="virtual-crane"))
     logger.info(
         "백그라운드 태스크 시작 (demo_mode=%s, mqtt=%s:%d)",
         DEMO_MODE,
@@ -1117,6 +1184,7 @@ async def health_check():
         "demo_mode": DEMO_MODE,
         "demo_running": demo_is_running(),
         "mirror_right_to_left": MIRROR_RIGHT_TO_LEFT,
+        "crane": crane_snapshot(),
     }
 
 
@@ -1209,6 +1277,47 @@ async def set_demo(body: dict):
         await stop_demo_streamer()
     logger.info("더미 주행 %s", "시작" if demo_is_running() else "정지")
     return {"ok": True, "demo_running": demo_is_running()}
+
+
+@app.get("/api/crane", summary="가상 크레인 상태")
+async def crane_state():
+    """가상 크레인 위치·속도와, 실물 데이터가 있으면 화면용 간격 어림값."""
+    return crane_snapshot()
+
+
+@app.post("/api/crane", summary="가상 크레인 출발·정지·리셋")
+async def crane_control(body: dict):
+    """body: {"action": "start"|"stop"|"reset", "speed_mm_s": 30}
+
+    - start: 크레인이 오른쪽으로 간다. 대차에 추종 켜기를 보낸다.
+    - stop: 크레인만 선다. 대차는 간격이 목표에 닿으면 스스로 멈춘다.
+    - reset: 크레인을 출발 위치로, 대차 추종을 끄고 엔코더를 0으로 한다. 검측차를 시작 자리에 둔 뒤 누른다.
+    """
+    action = str(body.get("action") or "").lower()
+    speed = body.get("speed_mm_s")
+    if speed is not None:
+        try:
+            speed = float(speed)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="speed_mm_s 는 숫자여야 합니다")
+    sent = None
+    if action == "start":
+        virtual_crane.start(speed)
+        sent = publish_follow(True)
+    elif action == "stop":
+        virtual_crane.stop()
+    elif action == "reset":
+        virtual_crane.reset()
+        sent = publish_follow(False)
+        publish_position_zero()
+    elif action == "speed" and speed is not None:
+        virtual_crane.speed_mm_s = VirtualCrane._clamp_speed(speed)
+    else:
+        raise HTTPException(status_code=400, detail="action 은 start, stop, reset, speed 중 하나")
+    logger.info("가상 크레인 %s (x=%.0f mm, %.0f mm/s)", action, virtual_crane.x_mm, virtual_crane.speed_mm_s)
+    snap = crane_snapshot()
+    await ws_manager.broadcast(snap)
+    return {"ok": True, "board_command_sent": sent, **snap}
 
 
 @app.post("/position/reset", summary="대차 위치를 시작점으로 되돌린다")

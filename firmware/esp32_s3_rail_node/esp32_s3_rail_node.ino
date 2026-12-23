@@ -6,7 +6,9 @@
    - 주행 중일 때만 서버 JSON 배치를 보낸다. 멈춰 있으면 연결만 유지한다
    - 주행·정지는 BOOT 버튼과 USB 시리얼 글자로만 한다
    - 세로 충격이 크면 바퀴를 멈춘다 (대차 보호). c 나 다음 BOOT 주행으로 푼다
-   - 서버 명령은 위치 0({"action":"zero"}) 하나만 받는다. 다른 명령은 무시한다
+   - 서버 명령은 위치 0({"action":"zero"})과 크레인 추종 켜기·끄기({"follow":"on"/"off"})만 받는다. 다른 명령은 무시한다
+   - 크레인 추종 (0.8.0): 서버가 보내는 크레인 위치(rail/v1/crane/position)와 차체 앞면 사이 간격을
+     목표(20 cm)로 유지하도록 듀티를 줄이고 멈춘다. 위치가 1초 넘게 안 오면 멈춘다
    - 멈춰 있을 때의 간격 잡음은 평균으로 눌러 보낸다
 
    하지 않는 일
@@ -16,7 +18,8 @@
    secrets.h 가 없으면 USB 글자만 출력하고 와이파이는 켜지 않는다.
    시리얼 115200, 줄 바꿈 없음.
    g 전진 평속    s 전진 감속    b 후진 평속    0 정지
-   z 위치 0      c 충격 정지 해제    r 한 줄 읽기
+   z 위치 0      c 충격 정지 해제    r 한 줄 읽기    f 크레인 추종 켜기/끄기
+   수동 글자(g s b 0)와 BOOT 는 추종을 끈다. 추종 중 BOOT 는 비상 정지다.
    BOOT 버튼: 전진 25초 후 정지.
    출발은 구동바퀴가 레일 왼쪽 끝에서 58 cm인 자세.
    가는 중에 다시 누르면 즉시 정지.
@@ -46,6 +49,16 @@ enum Motion { MOTION_CRUISE, MOTION_SLOW, MOTION_STOP };
 Motion motion = MOTION_STOP;  // BOOT 버튼과 시리얼 글자로만 바뀐다
 int driveSign = 1;  // +1 전진(빨간 기판 쪽), -1 후진
 bool shockLatch = false;
+
+// 크레인 추종 상태
+bool followMode = false;
+bool followDriving = false;     // 추종 중 지금 바퀴를 돌리고 있는가 (배치 전송 여부도 이것으로 정한다)
+uint32_t followCoastUntil = 0;  // 멈춘 뒤에도 잠깐 배치를 보내 미끄러진 마지막 위치를 서버에 알린다
+bool followHold = true;         // 목표 간격에 닿아 서 있는 중 (다시 출발하려면 FOLLOW_RESUME_MM 더 벌어져야 한다)
+float craneXmm = NAN;
+uint32_t craneAtMs = 0;
+float followGapNow = NAN;
+uint8_t followDutyNow = 0;
 uint32_t runUntilMs = 0;
 uint32_t bootEdgeMs = 0;
 volatile bool bootFlag = false;
@@ -232,7 +245,10 @@ void motorApply(int sign, uint8_t dutyL, uint8_t dutyR) {
   analogWrite(ENA_R, dutyR);
 }
 
-bool runActive() { return motion != MOTION_STOP; }
+bool runActive() {
+  if (followMode) return followDriving || (int32_t)(millis() - followCoastUntil) < 0;
+  return motion != MOTION_STOP;
+}
 
 const char *motionName(Motion m) {
   if (m == MOTION_CRUISE) return "cruise";
@@ -240,9 +256,62 @@ const char *motionName(Motion m) {
   return "stop";
 }
 
+// 출발점(엔코더 0)부터 앞으로 간 거리. 좌·우 평균.
+float cartTravelMm() {
+  long cL = readEnc(encL);
+  long cR = readEnc(encR);
+  return 0.5f * (POS_SIGN_L * cL + POS_SIGN_R * cR) * MM_PER_COUNT;
+}
+
+// 간격에 맞춘 듀티. 0 이면 멈춘다.
+uint8_t followDuty() {
+  if (isnan(craneXmm) || (uint32_t)(millis() - craneAtMs) > CRANE_STALE_MS) {
+    followHold = true;
+    followGapNow = NAN;
+    return 0;
+  }
+  float nose = CART_NOSE_START_MM + cartTravelMm();
+  followGapNow = craneXmm - nose;
+  float err = followGapNow - FOLLOW_GAP_MM;  // 양수면 목표보다 멀다
+  if (err <= 0.0f) {
+    followHold = true;
+    return 0;
+  }
+  if (followHold && err < FOLLOW_RESUME_MM) return 0;
+  followHold = false;
+  float k = err >= FOLLOW_FULL_MM ? 1.0f : err / FOLLOW_FULL_MM;
+  return (uint8_t)lroundf(DUTY_FOLLOW_MIN + (DUTY_CRUISE - DUTY_FOLLOW_MIN) * k);
+}
+
+void setFollow(bool on) {
+  followMode = on;
+  followDriving = false;
+  followHold = true;
+  motion = MOTION_STOP;
+  runUntilMs = 0;
+  driveSign = 1;
+  Serial.printf("크레인 추종 %s\n", on ? "켜짐" : "꺼짐");
+}
+
 void applyDrive() {
   if (shockLatch) {
+    followDriving = false;
     motorStop();
+    return;
+  }
+  if (followMode) {
+    uint8_t base = followDuty();
+    followDutyNow = base;
+    if (base == 0) {
+      if (followDriving) followCoastUntil = millis() + 700;
+      followDriving = false;
+      motorStop();
+      return;
+    }
+    followDriving = true;
+    driveSign = 1;
+    int trim = syncTrim(driveSign, base);
+    motorApply(driveSign, constrain((int)base - trim, 0, 255), constrain((int)base + trim, 0, 255));
     return;
   }
   Motion m = motion;
@@ -271,9 +340,28 @@ void zeroEncoders() {
 }
 
 #if MQTT_ENABLED
-// 서버 명령은 위치 0 하나. 서버는 좌·우 토픽에 같은 명령을 보내므로 두 번 받아도 결과가 같다.
+// {"x_mm":1234.5,...} 에서 x_mm 만 읽는다.
+void onCranePosition(const String &body) {
+  int at = body.indexOf("\"x_mm\":");
+  if (at < 0) return;
+  float x = body.substring(at + 7).toFloat();
+  if (!isfinite(x)) return;
+  craneXmm = x;
+  craneAtMs = millis();
+}
+
+// 서버 명령은 위치 0과 크레인 추종 켜기·끄기. 서버는 좌·우 토픽에 같은 명령을 보내므로 두 번 받아도 결과가 같다.
 // 0.6.8까지 받던 {"motion": ...} 은 무시한다. 예전에는 모르는 명령도 정지로 읽었다.
+// 크레인 위치(TOPIC_CRANE)도 같은 콜백으로 들어온다.
 void onCommand(String &topic, String &body) {
+  if (topic == TOPIC_CRANE) {
+    onCranePosition(body);
+    return;
+  }
+  if (body.indexOf("\"follow\"") >= 0) {
+    setFollow(body.indexOf("\"off\"") < 0 && body.indexOf("\"on\"") >= 0);
+    return;
+  }
   if (body.indexOf("\"action\"") >= 0 && body.indexOf("\"zero\"") >= 0) {
     zeroEncoders();
     Serial.printf("위치 0 (%s)\n", topic.indexOf(DEVICE_L) >= 0 ? "left" : "right");
@@ -322,6 +410,7 @@ void connectOne(MQTTClient &client, WiFiClient &net, const char *device, const c
   net.stop();
   if (!client.connect(device, device, pass)) return;
   client.subscribe(cmdTopic, 1);
+  if (side[0] == 'l') client.subscribe(TOPIC_CRANE, 0);  // 크레인 위치는 왼쪽 연결 하나로만 받는다
   publishOnline(client, staTopic, device, side);
   Serial.printf("MQTT %s 연결\n", side);
 }
@@ -542,6 +631,11 @@ void printLive() {
                 shockLatch ? "충격정지" : motionName(motion),
                 driveSign > 0 ? "전진" : "후진",
                 syncTrimNow);
+  if (followMode) {
+    Serial.printf("  추종: 크레인 %.0f mm  앞면 %.0f mm  간격 %.0f mm (목표 %.0f)  듀티 %u  %s\n",
+                  craneXmm, CART_NOSE_START_MM + cartTravelMm(), followGapNow, FOLLOW_GAP_MM,
+                  followDutyNow, isnan(followGapNow) ? "크레인 신호 없음" : (followDriving ? "주행" : "대기"));
+  }
 }
 
 void endTimedRun(const char *why) {
@@ -552,6 +646,7 @@ void endTimedRun(const char *why) {
 }
 
 void beginTimedRun() {
+  if (followMode) setFollow(false);
   shockLatch = false;
   driveSign = 1;
   motion = MOTION_CRUISE;
@@ -572,7 +667,10 @@ void pollBoot() {
   uint32_t now = millis();
   if (pressed && (uint32_t)(now - bootEdgeMs) >= BUTTON_DEBOUNCE_MS) {
     bootEdgeMs = now;
-    if (runUntilMs != 0) {
+    if (followMode) {
+      setFollow(false);  // 추종 중 BOOT 는 비상 정지로 쓴다. 주행을 새로 시작하지 않는다
+      Serial.println("BOOT 정지");
+    } else if (runUntilMs != 0) {
       runUntilMs = 0;
       motion = MOTION_STOP;
       Serial.println("BOOT 정지");
@@ -589,7 +687,14 @@ void handleSerial() {
   if (!Serial.available()) return;
   char c = Serial.read();
   while (Serial.available()) Serial.read();
-  if (c == 'g' || c == 's' || c == 'b' || c == '0') runUntilMs = 0;
+  if (c == 'g' || c == 's' || c == 'b' || c == '0') {
+    runUntilMs = 0;
+    if (followMode) setFollow(false);
+  }
+  if (c == 'f') {
+    setFollow(!followMode);
+    return;
+  }
   if (c == 'g') {
     driveSign = 1;
     motion = MOTION_CRUISE;
